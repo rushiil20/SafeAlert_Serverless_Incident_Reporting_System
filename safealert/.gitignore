@@ -1,0 +1,26 @@
+# Dependencies
+node_modules/
+**/node_modules/
+
+# Build outputs
+frontend/build/
+.aws-sam/
+
+# Environment secrets — never commit these
+.env
+.env.local
+.env.production
+frontend/.env
+
+# AWS SAM
+.aws-sam/
+samconfig.toml
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/settings.json
+*.log
+
+# Test coverage
+coverage/

@@ -1,0 +1,9 @@
+{
+  "name": "safealert-alerts",
+  "version": "1.0.0",
+  "description": "SafeAlert SNS alert dispatcher Lambda",
+  "main": "handler.js",
+  "dependencies": {
+    "@aws-sdk/client-sns": "^3.350.0"
+  }
+}

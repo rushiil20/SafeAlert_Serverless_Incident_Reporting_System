@@ -1,0 +1,192 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+
+Description: SafeAlert Serverless Incident Reporting System
+
+Parameters:
+  Environment:
+    Type: String
+    Default: prod
+    AllowedValues: [dev, staging, prod]
+  AlertEmail:
+    Type: String
+    Description: Email address for SNS critical incident alerts
+
+Globals:
+  Function:
+    Runtime: nodejs18.x
+    Timeout: 15
+    MemorySize: 256
+    Environment:
+      Variables:
+        INCIDENTS_TABLE: !Ref IncidentsTable
+        SNS_TOPIC_ARN: !Ref AlertsTopic
+        S3_BUCKET: !Ref AttachmentsBucket
+
+Resources:
+
+  IncidentsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub safealert-incidents-${Environment}
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: id
+          KeyType: HASH
+      StreamSpecification:
+        StreamViewType: NEW_IMAGE
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+
+  AttachmentsBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub safealert-attachments-${Environment}-${AWS::AccountId}
+      CorsConfiguration:
+        CorsRules:
+          - AllowedHeaders: ['*']
+            AllowedMethods: [GET, PUT]
+            AllowedOrigins: ['*']
+            MaxAge: 3000
+
+  AlertsTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub safealert-alerts-${Environment}
+      Subscription:
+        - Protocol: email
+          Endpoint: !Ref AlertEmail
+
+  UserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: !Sub safealert-users-${Environment}
+      AutoVerifiedAttributes: [email]
+      Policies:
+        PasswordPolicy:
+          MinimumLength: 8
+          RequireUppercase: true
+          RequireLowercase: true
+          RequireNumbers: true
+
+  UserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      ClientName: safealert-web
+      UserPoolId: !Ref UserPool
+      GenerateSecret: false
+      ExplicitAuthFlows:
+        - ALLOW_USER_PASSWORD_AUTH
+        - ALLOW_REFRESH_TOKEN_AUTH
+        - ALLOW_USER_SRP_AUTH
+
+  SafeAlertApi:
+    Type: AWS::Serverless::Api
+    Properties:
+      Name: !Sub safealert-api-${Environment}
+      StageName: !Ref Environment
+      Auth:
+        DefaultAuthorizer: CognitoAuth
+        Authorizers:
+          CognitoAuth:
+            UserPoolArn: !GetAtt UserPool.Arn
+      Cors:
+        AllowMethods: "'GET,POST,PUT,DELETE,OPTIONS'"
+        AllowHeaders: "'Authorization,Content-Type'"
+        AllowOrigin: "'*'"
+
+  IncidentsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub safealert-incidents-${Environment}
+      CodeUri: ../backend/functions/incidents/
+      Handler: handler.handler
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref IncidentsTable
+        - SNSPublishMessagePolicy:
+            TopicName: !GetAtt AlertsTopic.TopicName
+      Events:
+        ListIncidents:
+          Type: Api
+          Properties:
+            RestApiId: !Ref SafeAlertApi
+            Path: /incidents
+            Method: GET
+        CreateIncident:
+          Type: Api
+          Properties:
+            RestApiId: !Ref SafeAlertApi
+            Path: /incidents
+            Method: POST
+        GetIncident:
+          Type: Api
+          Properties:
+            RestApiId: !Ref SafeAlertApi
+            Path: /incidents/{id}
+            Method: GET
+        UpdateIncident:
+          Type: Api
+          Properties:
+            RestApiId: !Ref SafeAlertApi
+            Path: /incidents/{id}
+            Method: PUT
+        DeleteIncident:
+          Type: Api
+          Properties:
+            RestApiId: !Ref SafeAlertApi
+            Path: /incidents/{id}
+            Method: DELETE
+
+  AttachmentsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub safealert-attachments-${Environment}
+      CodeUri: ../backend/functions/incidents/
+      Handler: attachmentHandler.handler
+      Policies:
+        - S3WritePolicy:
+            BucketName: !Ref AttachmentsBucket
+        - DynamoDBWritePolicy:
+            TableName: !Ref IncidentsTable
+      Events:
+        CreateAttachment:
+          Type: Api
+          Properties:
+            RestApiId: !Ref SafeAlertApi
+            Path: /incidents/{id}/attachments
+            Method: POST
+
+  AlertsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub safealert-alerts-${Environment}
+      CodeUri: ../backend/functions/alerts/
+      Handler: handler.handler
+      Policies:
+        - SNSPublishMessagePolicy:
+            TopicName: !GetAtt AlertsTopic.TopicName
+      Events:
+        IncidentStream:
+          Type: DynamoDB
+          Properties:
+            Stream: !GetAtt IncidentsTable.StreamArn
+            StartingPosition: TRIM_HORIZON
+            BatchSize: 10
+
+Outputs:
+  ApiEndpoint:
+    Description: API Gateway endpoint URL
+    Value: !Sub https://${SafeAlertApi}.execute-api.${AWS::Region}.amazonaws.com/${Environment}
+  UserPoolId:
+    Description: Cognito User Pool ID
+    Value: !Ref UserPool
+  UserPoolClientId:
+    Description: Cognito App Client ID
+    Value: !Ref UserPoolClient
+  AttachmentsBucket:
+    Description: S3 attachments bucket
+    Value: !Ref AttachmentsBucket
